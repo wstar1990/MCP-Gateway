@@ -124,6 +124,24 @@ Key points:
 - Each connection creates a session, visible in the UI with protocol info, tool list, and real-time toggle controls.
 - Supports three protocols: OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages.
 
+## Audit Logs
+
+Every `tools/call` forwarded by the gateway is recorded as one JSONL entry in
+`logs/audit-YYYY-MM-DD.jsonl` next to the config file: time, client address/id,
+server, tool, redacted argument summary (keys containing
+token/password/secret/key/authorization/cookie are masked; long text is
+truncated; shell commands are kept in full), approval/denial, result status,
+duration, and an output summary. Writing is asynchronous and fault-tolerant —
+a log failure never blocks a tool call. Configure it in the UI under
+**Audit Logs** or in the config file:
+
+```json
+"auditLog": { "enabled": true, "retentionDays": 30 }
+```
+
+`retentionDays: 0` disables automatic cleanup. Query via
+`GET /api/v2/admin/audit-logs?limit=200&tool=&status=&keyword=`.
+
 ## Safety
 
 Some Skills and built-in tools can execute commands, edit files, or control local applications. Use `Admin Token` and `MCP Token` when exposing the gateway beyond your own machine, and configure allowed directories, confirmation rules, and execution limits before enabling high-risk tools.

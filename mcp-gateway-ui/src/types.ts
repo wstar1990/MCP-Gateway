@@ -119,6 +119,33 @@ export interface GatewayConfig {
   skills: SkillsConfig;
   aiAdapter: AiAdapterConfig;
   disabledTools?: DisabledToolEntry[];
+  auditLog?: AuditLogConfig;
+}
+
+export interface AuditLogConfig {
+  enabled: boolean;
+  retentionDays: number;
+}
+
+export interface AuditEntry {
+  ts: string;
+  client?: string | null;
+  clientId?: string | null;
+  server: string;
+  tool: string;
+  arguments: JsonValue;
+  decision: "allowed" | "denied" | string;
+  reason?: string | null;
+  status: "success" | "error" | "denied" | string;
+  durationMs: number;
+  resultSummary?: string | null;
+}
+
+export interface AuditLogsResult {
+  enabled: boolean;
+  retentionDays: number;
+  logDir: string;
+  entries: AuditEntry[];
 }
 
 export interface HealthData {

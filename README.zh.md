@@ -123,6 +123,21 @@ AI 外接适配器接收来自支持自定义 API 端点的 AI 编程工具（Op
 - 每个连接会创建一个会话，在界面中可查看协议类型、工具列表，并实时开关工具。
 - 支持三种协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages。
 
+## 操作日志
+
+网关转发的每次 `tools/call` 都会记录一条 JSONL 日志，写入配置文件同目录的
+`logs/audit-YYYY-MM-DD.jsonl`：时间、来源地址/客户端标识、服务名、工具名、
+脱敏参数摘要（键名含 token/password/secret/key/authorization/cookie 的值打码；
+长文本截断；shell 命令完整保留）、批准/拒绝、结果、耗时与输出摘要。
+日志异步写入、失败不阻断工具调用。在界面「操作日志」页或配置文件中设置：
+
+```json
+"auditLog": { "enabled": true, "retentionDays": 30 }
+```
+
+`retentionDays: 0` 表示不自动清理。查询接口：
+`GET /api/v2/admin/audit-logs?limit=200&tool=&status=&keyword=`。
+
 ## 安全提示
 
 部分 Skill 和内置工具可以执行命令、修改文件或控制本地应用。如果你要把网关暴露给本机以外的客户端，建议开启 `Admin Token` 和 `MCP Token`，并提前配置允许访问目录、确认规则和执行限制。

@@ -295,7 +295,7 @@ async fn start_embedded_gateway(config_path: PathBuf) -> Result<ManagedGateway, 
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
-        let serve_result = axum::serve(listener, router)
+        let serve_result = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(async {
                 let _ = shutdown_rx.await;
             })

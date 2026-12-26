@@ -1,6 +1,7 @@
 use std::convert::Infallible;
+use std::net::SocketAddr;
 
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
@@ -12,8 +13,40 @@ use serde_json::{json, Value};
 use tokio_stream::wrappers::BroadcastStream;
 use uuid::Uuid;
 
+use crate::audit::{AuditCall, AuditLogger};
 use crate::response;
 use crate::state::AppState;
+
+/// 操作日志器：日志与配置文件同目录下的 logs/。
+fn audit_logger(state: &AppState) -> AuditLogger {
+    AuditLogger::from_config_path(state.config_service.config_path())
+}
+
+/// 构造本次请求的审计上下文（仅 tools/call 记录，其余返回 None）。
+fn audit_call(
+    server_name: &str,
+    request: &Value,
+    headers: &HeaderMap,
+    connect_info: &Option<ConnectInfo<SocketAddr>>,
+    session_id: Option<&str>,
+) -> Option<AuditCall> {
+    let client = connect_info
+        .as_ref()
+        .map(|info| info.0.to_string())
+        .or_else(|| {
+            headers
+                .get("x-forwarded-for")
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.split(',').next().unwrap_or(value).trim().to_string())
+        });
+    let client_id = session_id.map(ToOwned::to_owned).or_else(|| {
+        headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned)
+    });
+    AuditCall::from_request(server_name, request, client, client_id)
+}
 
 const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
 
@@ -125,6 +158,7 @@ pub fn router(state: AppState, config: &GatewayConfig) -> Router {
 pub async fn handle_mcp_http(
     State(state): State<AppState>,
     Path(server_name): Path<String>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> axum::response::Response {
@@ -140,6 +174,14 @@ pub async fn handle_mcp_http(
     let effective_session_id = incoming_session_id
         .as_deref()
         .or(generated_session_id.as_deref());
+    let mut audit = audit_call(
+        &server_name,
+        &request,
+        &headers,
+        &connect_info,
+        effective_session_id,
+    );
+    let logger = audit_logger(&state);
 
     // AI Adapter 会话检查
     if state.ai_sessions.is_ai_adapter_server(&server_name).await {
@@ -153,6 +195,9 @@ pub async fn handle_mcp_http(
                 &state.ai_sessions,
             )
             .await;
+        if let Some(audit) = audit.take() {
+            audit.finish(&logger, &cfg, &result);
+        }
         if is_notification {
             return empty_response(StatusCode::ACCEPTED, effective_session_id);
         }
@@ -164,6 +209,9 @@ pub async fn handle_mcp_http(
             .skills
             .handle_mcp_request(&cfg, request, effective_session_id, &server_name)
             .await;
+        if let Some(audit) = audit.take() {
+            audit.finish(&logger, &cfg, &result);
+        }
         if is_notification {
             return empty_response(StatusCode::ACCEPTED, effective_session_id);
         }
@@ -178,15 +226,20 @@ pub async fn handle_mcp_http(
         .ok_or_else(|| mcp_error(request_id.clone(), -32001, "server not found"));
     let server = match server {
         Ok(server) => server,
-        Err(error) => return json_response(StatusCode::OK, error, effective_session_id),
+        Err(error) => {
+            if let Some(audit) = audit.take() {
+                audit.finish_error(&logger, &cfg, &error);
+            }
+            return json_response(StatusCode::OK, error, effective_session_id);
+        }
     };
 
     if !server.enabled {
-        return json_response(
-            StatusCode::OK,
-            mcp_error(request_id, -32002, "server is disabled"),
-            effective_session_id,
-        );
+        let error = mcp_error(request_id, -32002, "server is disabled");
+        if let Some(audit) = audit.take() {
+            audit.finish_error(&logger, &cfg, &error);
+        }
+        return json_response(StatusCode::OK, error, effective_session_id);
     }
 
     let scoped_server = session_scoped_server(&server, effective_session_id);
@@ -197,10 +250,18 @@ pub async fn handle_mcp_http(
         .map_err(|e| mcp_error(request_id, -32603, &e.to_string()));
     let result = match result {
         Ok(result) => result,
-        Err(error) => return json_response(StatusCode::OK, error, effective_session_id),
+        Err(error) => {
+            if let Some(audit) = audit.take() {
+                audit.finish_error(&logger, &cfg, &error);
+            }
+            return json_response(StatusCode::OK, error, effective_session_id);
+        }
     };
 
     if is_notification {
+        if let Some(audit) = audit.take() {
+            audit.finish(&logger, &cfg, &result);
+        }
         return empty_response(StatusCode::ACCEPTED, effective_session_id);
     }
 
@@ -211,6 +272,9 @@ pub async fn handle_mcp_http(
         state.sse_hub.publish(&channel, payload).await;
     }
 
+    if let Some(audit) = audit.take() {
+        audit.finish(&logger, &cfg, &result);
+    }
     // 直接返回原始 JSON-RPC 响应，不做包装
     json_response(StatusCode::OK, result, effective_session_id)
 }
@@ -225,6 +289,7 @@ pub async fn handle_mcp_http(
 pub async fn handle_sse_post(
     State(state): State<AppState>,
     Path(server_name): Path<String>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> axum::response::Response {
@@ -232,6 +297,14 @@ pub async fn handle_sse_post(
     let request_id = extract_request_id(&request);
     let is_notification = is_notification_message(&request);
     let session_id = session_header_value(&headers);
+    let mut audit = audit_call(
+        &server_name,
+        &request,
+        &headers,
+        &connect_info,
+        session_id.as_deref(),
+    );
+    let logger = audit_logger(&state);
 
     // AI Adapter 会话检查
     if state.ai_sessions.is_ai_adapter_server(&server_name).await {
@@ -245,6 +318,9 @@ pub async fn handle_sse_post(
                 &state.ai_sessions,
             )
             .await;
+        if let Some(audit) = audit.take() {
+            audit.finish(&logger, &cfg, &result);
+        }
         if is_notification {
             return empty_response(StatusCode::ACCEPTED, session_id.as_deref());
         }
@@ -263,6 +339,9 @@ pub async fn handle_sse_post(
             .skills
             .handle_mcp_request(&cfg, request, session_id.as_deref(), &server_name)
             .await;
+        if let Some(audit) = audit.take() {
+            audit.finish(&logger, &cfg, &result);
+        }
         if is_notification {
             return empty_response(StatusCode::ACCEPTED, session_id.as_deref());
         }
@@ -284,15 +363,20 @@ pub async fn handle_sse_post(
         .ok_or_else(|| mcp_error(request_id.clone(), -32001, "server not found"));
     let server = match server {
         Ok(server) => server,
-        Err(error) => return json_response(StatusCode::OK, error, session_id.as_deref()),
+        Err(error) => {
+            if let Some(audit) = audit.take() {
+                audit.finish_error(&logger, &cfg, &error);
+            }
+            return json_response(StatusCode::OK, error, session_id.as_deref());
+        }
     };
 
     if !server.enabled {
-        return json_response(
-            StatusCode::OK,
-            mcp_error(request_id, -32002, "server is disabled"),
-            session_id.as_deref(),
-        );
+        let error = mcp_error(request_id, -32002, "server is disabled");
+        if let Some(audit) = audit.take() {
+            audit.finish_error(&logger, &cfg, &error);
+        }
+        return json_response(StatusCode::OK, error, session_id.as_deref());
     }
 
     let scoped_server = session_scoped_server(&server, session_id.as_deref());
@@ -303,10 +387,18 @@ pub async fn handle_sse_post(
         .map_err(|e| mcp_error(request_id, -32603, &e.to_string()));
     let result = match result {
         Ok(result) => result,
-        Err(error) => return json_response(StatusCode::OK, error, session_id.as_deref()),
+        Err(error) => {
+            if let Some(audit) = audit.take() {
+                audit.finish_error(&logger, &cfg, &error);
+            }
+            return json_response(StatusCode::OK, error, session_id.as_deref());
+        }
     };
 
     if is_notification {
+        if let Some(audit) = audit.take() {
+            audit.finish(&logger, &cfg, &result);
+        }
         return empty_response(StatusCode::ACCEPTED, session_id.as_deref());
     }
 
@@ -318,6 +410,9 @@ pub async fn handle_sse_post(
         state.sse_hub.publish(&channel, payload).await;
     }
 
+    if let Some(audit) = audit.take() {
+        audit.finish(&logger, &cfg, &result);
+    }
     // 直接返回原始 JSON-RPC 响应，不做包装
     json_response(StatusCode::OK, result, session_id.as_deref())
 }

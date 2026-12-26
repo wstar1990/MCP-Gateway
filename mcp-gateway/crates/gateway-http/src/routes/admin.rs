@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::ai_adapter::session::AiToolDef;
 
 use crate::ai_adapter::session::AiSession;
+use crate::audit::AuditLogger;
 use crate::response::{self, ApiResult};
 use crate::state::AppState;
 use crate::{ActivePlanSummary, SkillConfirmation, SkillSummary};
@@ -43,6 +44,10 @@ pub fn router(state: AppState, api_prefix: &str) -> Router {
             get(export_mcp_servers_payload),
         )
         .route(&format!("{}/admin/skills", prefix), get(get_skills))
+        .route(
+            &format!("{}/admin/audit-logs", prefix),
+            get(get_audit_logs),
+        )
         .route(
             &format!("{}/admin/skills/plans", prefix),
             get(get_active_plans),
@@ -676,4 +681,44 @@ fn gateway_base_url(listen: &str) -> Result<String, AppError> {
     };
 
     Ok(format!("http://{host}:{}", addr.port()))
+}
+
+
+#[derive(Debug, Deserialize)]
+pub struct AuditLogsQuery {
+    pub limit: Option<usize>,
+    pub tool: Option<String>,
+    pub status: Option<String>,
+    pub keyword: Option<String>,
+}
+
+/// 操作日志查询：最近日志按时间倒序，可按工具名/状态/关键词筛选。
+/// 返回日志开关状态与日志目录，界面据此提示日志是否开启。
+#[utoipa::path(
+    get,
+    path = "/{api_prefix}/admin/audit-logs",
+    responses((status = 200, description = "Audit log entries"))
+)]
+pub async fn get_audit_logs(
+    State(state): State<AppState>,
+    Query(query): Query<AuditLogsQuery>,
+) -> ApiResult<Value> {
+    let cfg = state.config_service.get_config().await;
+    let logger = AuditLogger::from_config_path(state.config_service.config_path());
+    let log_dir = logger.log_dir().to_string_lossy().to_string();
+    let limit = query.limit.unwrap_or(200);
+    let tool = query.tool.filter(|value| !value.trim().is_empty());
+    let status = query.status.filter(|value| !value.trim().is_empty());
+    let keyword = query.keyword.filter(|value| !value.trim().is_empty());
+    let entries = tokio::task::spawn_blocking(move || {
+        logger.query(limit, tool.as_deref(), status.as_deref(), keyword.as_deref())
+    })
+    .await
+    .unwrap_or_default();
+    Ok(response::ok(json!({
+        "enabled": cfg.audit_log.enabled,
+        "retentionDays": cfg.audit_log.retention_days,
+        "logDir": log_dir,
+        "entries": entries,
+    })))
 }

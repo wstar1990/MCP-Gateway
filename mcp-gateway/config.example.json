@@ -1311,5 +1311,9 @@
       "lifecycle": "pooled",
       "enabled": true
     }
-  ]
+  ],
+  "auditLog": {
+    "enabled": true,
+    "retentionDays": 30
+  }
 }

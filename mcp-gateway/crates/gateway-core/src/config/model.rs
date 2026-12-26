@@ -101,6 +101,38 @@ pub struct GatewayConfig {
     pub ai_adapter: AiAdapterConfig,
     #[serde(default)]
     pub disabled_tools: Vec<DisabledToolEntry>,
+    /// 操作日志（审计日志）：记录每次工具调用，默认开启。
+    #[serde(default)]
+    pub audit_log: AuditLogConfig,
+}
+
+/// 操作日志配置。日志按天写入配置文件同目录下的 logs/audit-YYYY-MM-DD.jsonl。
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogConfig {
+    /// 是否记录操作日志，默认开启。
+    #[serde(default = "default_audit_log_enabled")]
+    pub enabled: bool,
+    /// 日志保留天数，超过自动清理；0 表示不清理。默认 30 天。
+    #[serde(default = "default_audit_log_retention_days")]
+    pub retention_days: u32,
+}
+
+impl Default for AuditLogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_audit_log_enabled(),
+            retention_days: default_audit_log_retention_days(),
+        }
+    }
+}
+
+fn default_audit_log_enabled() -> bool {
+    true
+}
+
+fn default_audit_log_retention_days() -> u32 {
+    30
 }
 
 impl Default for GatewayConfig {
@@ -118,6 +150,7 @@ impl Default for GatewayConfig {
             skills: SkillsConfig::default(),
             ai_adapter: AiAdapterConfig::default(),
             disabled_tools: Vec::new(),
+            audit_log: AuditLogConfig::default(),
         }
     }
 }

@@ -32,6 +32,11 @@ impl ConfigService {
         })
     }
 
+    /// 配置文件路径（操作日志等附属数据与配置文件同目录存放）。
+    pub fn config_path(&self) -> &PathBuf {
+        &self.path
+    }
+
     pub async fn get_config(&self) -> GatewayConfig {
         self.state.read().await.config.clone()
     }

@@ -1,6 +1,7 @@
 import type {
   ActivePlan,
   AiSession,
+  AuditLogsResult,
   AiToolDef,
   ApiEnvelope,
   ExportPayload,
@@ -195,6 +196,21 @@ export class ApiClient {
       "DELETE",
       `/admin/skills/plans/${encodeURIComponent(planningId)}`,
     );
+  }
+
+  async getAuditLogs(params: {
+    limit?: number;
+    tool?: string;
+    status?: string;
+    keyword?: string;
+  } = {}): Promise<AuditLogsResult> {
+    const query = new URLSearchParams();
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.tool) query.set("tool", params.tool);
+    if (params.status) query.set("status", params.status);
+    if (params.keyword) query.set("keyword", params.keyword);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return this.request<AuditLogsResult>("GET", `/admin/audit-logs${suffix}`);
   }
 
   async getAiSessions(): Promise<AiSession[]> {

@@ -1,4 +1,5 @@
 mod ai_adapter;
+mod audit;
 mod auth;
 mod openapi;
 mod response;
@@ -14,6 +15,7 @@ use gateway_core::GatewayConfig;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 pub use ai_adapter::AiSessionManager;
+pub use audit::{AuditCall, AuditEntry, AuditLogger};
 pub use openapi::ApiDoc;
 pub use skills::{
     ActivePlanStepDto, ActivePlanSummary, ConfirmationStatus, PlanItemStatusDto, SkillConfirmation,
