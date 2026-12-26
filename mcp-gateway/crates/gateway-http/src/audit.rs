@@ -491,7 +491,10 @@ mod tests {
         });
         let summarized = summarize_arguments(Some(&args));
         let text = summarized.to_string();
-        assert!(!text.contains("super-secret-value"), "token must be redacted");
+        assert!(
+            !text.contains("super-secret-value"),
+            "token must be redacted"
+        );
         assert!(!text.contains("hunter2"), "password must be redacted");
         assert!(text.contains("curl"), "shell command kept in full");
         assert_eq!(summarized["api_token"], json!("***"));
@@ -502,7 +505,8 @@ mod tests {
 
     #[test]
     fn classifies_success_error_and_denied() {
-        let ok = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"done"}]}});
+        let ok =
+            json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"done"}]}});
         let (status, decision, reason, summary) = classify_result(&ok);
         assert_eq!(status, "success");
         assert_eq!(decision, "allowed");
@@ -515,7 +519,8 @@ mod tests {
         assert_eq!(decision, "denied");
         assert!(reason.unwrap().contains("已拒绝"));
 
-        let err = json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"server not found"}});
+        let err =
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"server not found"}});
         let (status, decision, _, _) = classify_result(&err);
         assert_eq!(status, "error");
         assert_eq!(decision, "allowed");

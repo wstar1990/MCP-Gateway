@@ -44,10 +44,7 @@ pub fn router(state: AppState, api_prefix: &str) -> Router {
             get(export_mcp_servers_payload),
         )
         .route(&format!("{}/admin/skills", prefix), get(get_skills))
-        .route(
-            &format!("{}/admin/audit-logs", prefix),
-            get(get_audit_logs),
-        )
+        .route(&format!("{}/admin/audit-logs", prefix), get(get_audit_logs))
         .route(
             &format!("{}/admin/skills/plans", prefix),
             get(get_active_plans),
@@ -683,7 +680,6 @@ fn gateway_base_url(listen: &str) -> Result<String, AppError> {
     Ok(format!("http://{host}:{}", addr.port()))
 }
 
-
 #[derive(Debug, Deserialize)]
 pub struct AuditLogsQuery {
     pub limit: Option<usize>,
@@ -711,7 +707,12 @@ pub async fn get_audit_logs(
     let status = query.status.filter(|value| !value.trim().is_empty());
     let keyword = query.keyword.filter(|value| !value.trim().is_empty());
     let entries = tokio::task::spawn_blocking(move || {
-        logger.query(limit, tool.as_deref(), status.as_deref(), keyword.as_deref())
+        logger.query(
+            limit,
+            tool.as_deref(),
+            status.as_deref(),
+            keyword.as_deref(),
+        )
     })
     .await
     .unwrap_or_default();
