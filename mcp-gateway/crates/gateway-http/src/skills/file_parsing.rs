@@ -307,6 +307,139 @@ mod tests {
         }
     }
 
+    fn path_guard_deny_skills(allowed: &Path) -> SkillsConfig {
+        let mut skills = SkillsConfig::default();
+        skills.policy.path_guard.enabled = true;
+        skills.policy.path_guard.whitelist_dirs = vec![allowed.to_string_lossy().to_string()];
+        skills.policy.path_guard.on_violation = SkillPolicyAction::Deny;
+        skills.policy.rules.clear();
+        skills.policy.default_action = SkillPolicyAction::Allow;
+        skills
+    }
+
+    fn evaluate_shell(skills: &SkillsConfig, raw: &str, cwd: &Path) -> PolicyDecision {
+        let tokens = split_shell_tokens(raw);
+        evaluate_policy(skills, &tokens[0], &tokens[1..], raw, cwd, None)
+    }
+
+    #[test]
+    fn path_guard_ignores_ssh_remote_paths() {
+        let temp_root = std::env::temp_dir().join(format!("mcp-gateway-{}", Uuid::new_v4()));
+        let allowed = temp_root.join("allowed");
+        fs::create_dir_all(&allowed).expect("create allowed test dir");
+        let skills = path_guard_deny_skills(&allowed);
+
+        // Remote directory creation over ssh must not be checked against the
+        // local allowed directories.
+        for raw in [
+            "ssh unraid \"mkdir -p /mnt/user/appdata/songloft\"",
+            "ssh -p 2222 -l root unraid mkdir -p /mnt/user/appdata/songloft",
+            "ssh.exe root@192.168.123.83 \"mkdir -p /mnt/user/appdata/songloft && ls /mnt/user\"",
+            "& ssh unraid \"ls /mnt/user/appdata\"",
+            "sudo ssh unraid \"mkdir -p /mnt/user/appdata/songloft\"",
+        ] {
+            let decision = evaluate_shell(&skills, raw, &allowed);
+            assert!(
+                matches!(decision, PolicyDecision::Allow),
+                "expected allow for {raw:?}, got {decision:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+    #[test]
+    fn path_guard_still_checks_ssh_local_identity_file() {
+        let temp_root = std::env::temp_dir().join(format!("mcp-gateway-{}", Uuid::new_v4()));
+        let allowed = temp_root.join("allowed");
+        fs::create_dir_all(&allowed).expect("create allowed test dir");
+        let skills = path_guard_deny_skills(&allowed);
+        let key = temp_root.join("outside").join("id_unraid");
+
+        let raw = format!(
+            "ssh -i {} unraid \"mkdir -p /mnt/user/appdata/songloft\"",
+            key.to_string_lossy()
+        );
+        match evaluate_shell(&skills, &raw, &allowed) {
+            PolicyDecision::Deny(reason) => {
+                assert!(reason.contains("outside whitelist"), "{reason}");
+                assert!(reason.contains("id_unraid"), "{reason}");
+            }
+            other => panic!("expected deny for local identity file, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+    #[test]
+    fn path_guard_still_checks_local_path_after_ssh_segment() {
+        let temp_root = std::env::temp_dir().join(format!("mcp-gateway-{}", Uuid::new_v4()));
+        let allowed = temp_root.join("allowed");
+        fs::create_dir_all(&allowed).expect("create allowed test dir");
+        let skills = path_guard_deny_skills(&allowed);
+        let outside = temp_root.join("outside").join("secret.txt");
+
+        let raw = format!(
+            "ssh unraid \"mkdir -p /mnt/user/appdata/songloft\"; cat {}",
+            outside.to_string_lossy()
+        );
+        match evaluate_shell(&skills, &raw, &allowed) {
+            PolicyDecision::Deny(reason) => {
+                assert!(reason.contains("outside whitelist"), "{reason}");
+            }
+            other => panic!("expected deny for local path segment, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+    #[test]
+    fn path_guard_ignores_scp_rsync_sftp_remote_operands() {
+        let temp_root = std::env::temp_dir().join(format!("mcp-gateway-{}", Uuid::new_v4()));
+        let allowed = temp_root.join("allowed");
+        fs::create_dir_all(&allowed).expect("create allowed test dir");
+        let skills = path_guard_deny_skills(&allowed);
+        let local_file = allowed.join("docker-compose.yml");
+
+        for raw in [
+            format!(
+                "scp {} unraid:/mnt/user/appdata/songloft/",
+                local_file.to_string_lossy()
+            ),
+            format!(
+                "scp unraid:/mnt/user/appdata/songloft/docker-compose.yml {}",
+                local_file.to_string_lossy()
+            ),
+            format!(
+                "rsync -avz -e ssh {}/ unraid:/mnt/user/appdata/songloft/",
+                allowed.to_string_lossy()
+            ),
+            "sftp unraid:/mnt/user/appdata/songloft".to_string(),
+        ] {
+            let decision = evaluate_shell(&skills, &raw, &allowed);
+            assert!(
+                matches!(decision, PolicyDecision::Allow),
+                "expected allow for {raw:?}, got {decision:?}"
+            );
+        }
+
+        // The local side of scp/rsync is still guarded.
+        let outside = temp_root.join("outside").join("secret.txt");
+        for raw in [
+            format!("scp {} unraid:/mnt/user/appdata/", outside.to_string_lossy()),
+            format!("rsync -av {} unraid:/mnt/user/appdata/", outside.to_string_lossy()),
+        ] {
+            match evaluate_shell(&skills, &raw, &allowed) {
+                PolicyDecision::Deny(reason) => {
+                    assert!(reason.contains("outside whitelist"), "{reason}");
+                }
+                other => panic!("expected deny for {raw:?}, got {other:?}"),
+            }
+        }
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
     #[test]
     fn path_guard_allows_nonexistent_descendant_under_allowed_root() {
         let temp_root = std::env::temp_dir().join(format!("mcp-gateway-{}", Uuid::new_v4()));

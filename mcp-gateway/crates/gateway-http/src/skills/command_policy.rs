@@ -189,8 +189,14 @@ fn evaluate_policy(
             .map(normalize_root_path)
             .collect::<Vec<_>>();
 
-        if let Some((token, source, resolved)) =
-            find_outside_whitelist_path(script_path, command_args, script_text, &whitelist)
+        if let Some((token, source, resolved)) = find_outside_whitelist_path(
+            script_path,
+            program,
+            command_args,
+            raw_command,
+            script_text,
+            &whitelist,
+        )
         {
             let reason = format!(
                 "path '{}' resolved to '{}' is outside whitelist (source: {})",
@@ -388,7 +394,9 @@ fn rule_matches(rule: &SkillCommandRule, invocation: &CommandInvocation) -> bool
 
 fn find_outside_whitelist_path(
     script_path: &Path,
+    program: &str,
     command_args: &[String],
+    raw_command: &str,
     script_text: Option<&str>,
     whitelist: &[PathBuf],
 ) -> Option<(String, String, PathBuf)> {
@@ -401,7 +409,9 @@ fn find_outside_whitelist_path(
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
     };
-    for (token, source) in collect_path_candidates(command_args, script_text) {
+    for (token, source) in
+        collect_path_candidates(program, command_args, raw_command, script_text)
+    {
         let resolved = resolve_candidate_path(&script_dir, &token);
         if resolved == script_file {
             continue;
@@ -417,19 +427,32 @@ fn find_outside_whitelist_path(
 }
 
 fn collect_path_candidates(
+    program: &str,
     command_args: &[String],
+    raw_command: &str,
     script_text: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut candidates = Vec::new();
     let mut seen = HashSet::new();
 
-    for (index, arg) in command_args.iter().enumerate() {
-        for token in split_shell_tokens(arg) {
-            let cleaned = strip_matching_quotes(&token);
-            if is_path_like(cleaned) && seen.insert(cleaned.to_string()) {
-                candidates.push((cleaned.to_string(), format!("arg:{index}")));
-            }
-        }
+    // The runtime invocation (program + args). For shell_command this is the
+    // tokenized exec string; for other tools it is the actual argv.
+    let mut invocation = Vec::with_capacity(command_args.len() + 1);
+    invocation.push(program.to_string());
+    invocation.extend(command_args.iter().cloned());
+    collect_segment_path_candidates(&invocation, "arg", &mut candidates, &mut seen);
+
+    // Each shell segment of the raw command, so a local path in a later
+    // segment (`ssh host "mkdir /remote"; cat /local/outside`) is still
+    // checked while the ssh remote command is not.
+    for (index, segment) in split_command_segments(raw_command).into_iter().enumerate() {
+        let tokens = split_shell_tokens(&segment);
+        collect_segment_path_candidates(
+            &tokens,
+            &format!("segment:{}", index + 1),
+            &mut candidates,
+            &mut seen,
+        );
     }
 
     if let Some(script) = script_text {
@@ -438,17 +461,315 @@ fn collect_path_candidates(
             if trimmed.is_empty() || is_comment_line(trimmed) {
                 continue;
             }
-            let tokens = split_shell_tokens(trimmed);
-            for token in tokens.into_iter().skip(1) {
-                let cleaned = strip_matching_quotes(&token);
-                if is_path_like(cleaned) && seen.insert(cleaned.to_string()) {
-                    candidates.push((cleaned.to_string(), format!("script:{}", line_no + 1)));
-                }
+            for segment in split_command_segments(trimmed) {
+                let tokens = split_shell_tokens(&segment);
+                collect_segment_path_candidates(
+                    &tokens,
+                    &format!("script:{}", line_no + 1),
+                    &mut candidates,
+                    &mut seen,
+                );
             }
         }
     }
 
     candidates
+}
+
+/// Collect local path candidates from one command segment.
+///
+/// The path guard protects *local* allowed directories, so paths that only
+/// exist on a remote host must not be checked against them: everything after
+/// the ssh destination is a remote command, and `host:path` operands of
+/// scp/sftp/rsync are remote. Local-side paths of those tools (identity
+/// file, config file, local source/target operands) are still checked.
+fn collect_segment_path_candidates(
+    tokens: &[String],
+    source: &str,
+    candidates: &mut Vec<(String, String)>,
+    seen: &mut HashSet<String>,
+) {
+    let mut tokens = tokens;
+    // PowerShell call operator.
+    if tokens.first().map(String::as_str) == Some("&") {
+        tokens = &tokens[1..];
+    }
+    // Simple wrappers: `sudo ssh host ...`, `env FOO=1 ssh host ...`.
+    loop {
+        let Some(first) = tokens.first() else {
+            return;
+        };
+        let program = normalize_program_name(first);
+        if !matches!(
+            program.as_str(),
+            "sudo" | "env" | "command" | "exec" | "time" | "nice" | "nohup"
+        ) {
+            break;
+        }
+        tokens = &tokens[1..];
+        while tokens
+            .first()
+            .is_some_and(|token| token.starts_with('-') || token.contains('='))
+        {
+            tokens = &tokens[1..];
+        }
+    }
+
+    let Some(first) = tokens.first() else {
+        return;
+    };
+    let program = normalize_program_name(first);
+    let args = &tokens[1..];
+
+    let local_tokens: Vec<String> = match program.as_str() {
+        // ssh [options] destination [remote command...]
+        "ssh" => {
+            parse_short_options(args, "BbcDEeFIiJLlmOopQRSWw", "EFIiSo", true).0
+        }
+        // scp [options] source... target (host:path operands are remote)
+        "scp" => {
+            let (mut local, operands) =
+                parse_short_options(args, "cDFiJloPS", "DFiSo", false);
+            local.extend(operands.into_iter().filter(|op| !is_remote_operand(op)));
+            local
+        }
+        // sftp [options] destination[:path]
+        "sftp" => parse_short_options(args, "BbcDFiJloPRS", "bDFiSo", true).0,
+        "rsync" => rsync_local_tokens(args),
+        _ => args.to_vec(),
+    };
+
+    for token in &local_tokens {
+        push_path_candidate(token, source, candidates, seen);
+    }
+}
+
+fn normalize_program_name(token: &str) -> String {
+    let name = normalize_command_token(token);
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+fn push_path_candidate(
+    token: &str,
+    source: &str,
+    candidates: &mut Vec<(String, String)>,
+    seen: &mut HashSet<String>,
+) {
+    for sub in split_shell_tokens(token) {
+        let cleaned = strip_matching_quotes(&sub);
+        // `--config=/path`, `IdentityFile=/path`: check the value part.
+        let candidate = match cleaned.split_once('=') {
+            Some((key, value))
+                if !key.contains('/')
+                    && !key.contains('\\')
+                    && is_path_like(strip_matching_quotes(value)) =>
+            {
+                strip_matching_quotes(value)
+            }
+            _ => cleaned,
+        };
+        if is_path_like(candidate) && seen.insert(candidate.to_string()) {
+            candidates.push((candidate.to_string(), source.to_string()));
+        }
+    }
+}
+
+/// Parse short options. Returns (local-path option values, operands).
+/// `arg_options` lists option letters that take an argument (attached or in
+/// the next token); values of `local_path_options` are returned as local
+/// path candidates. With `stop_at_first_operand`, the first operand and
+/// everything after it are returned as operands without further parsing
+/// (ssh destination + remote command).
+fn parse_short_options(
+    args: &[String],
+    arg_options: &str,
+    local_path_options: &str,
+    stop_at_first_operand: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut local = Vec::new();
+    let mut operands = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let token = &args[index];
+        index += 1;
+        if token == "--" {
+            operands.extend(args[index..].iter().cloned());
+            break;
+        }
+        if token.len() > 1 && token.starts_with('-') && !token.starts_with("--") {
+            let cluster = &token[1..];
+            for (pos, ch) in cluster.char_indices() {
+                if !arg_options.contains(ch) {
+                    continue;
+                }
+                let rest = &cluster[pos + ch.len_utf8()..];
+                let value = if !rest.is_empty() {
+                    rest.to_string()
+                } else if index < args.len() {
+                    let value = args[index].clone();
+                    index += 1;
+                    value
+                } else {
+                    String::new()
+                };
+                if local_path_options.contains(ch) && !value.is_empty() {
+                    local.push(value);
+                }
+                break;
+            }
+            continue;
+        }
+        if stop_at_first_operand {
+            operands.push(token.clone());
+            operands.extend(args[index..].iter().cloned());
+            break;
+        }
+        operands.push(token.clone());
+    }
+    (local, operands)
+}
+
+/// `host:path`, `user@host:path`, `[ipv6]:path`, `host::module/path`.
+/// A Windows drive path (`C:\...`, `C:/...`) is local, not remote.
+fn is_remote_operand(token: &str) -> bool {
+    let cleaned = strip_matching_quotes(token);
+    if cleaned.contains("://") {
+        return true;
+    }
+    let bytes = cleaned.as_bytes();
+    if bytes.len() >= 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+        return false;
+    }
+    match cleaned.find(':') {
+        Some(colon) => {
+            let host = &cleaned[..colon];
+            !host.is_empty() && !host.contains('/') && !host.contains('\\')
+        }
+        None => false,
+    }
+}
+
+fn rsync_local_tokens(args: &[String]) -> Vec<String> {
+    // Long options whose value is a remote path / pattern / command, never a
+    // local path to guard.
+    const SKIP_VALUE: &[&str] = &[
+        "--rsh",
+        "--rsync-path",
+        "--remote-option",
+        "--exclude",
+        "--include",
+        "--filter",
+        "--out-format",
+    ];
+    // Long options whose value is a local path.
+    const LOCAL_VALUE: &[&str] = &[
+        "--files-from",
+        "--log-file",
+        "--exclude-from",
+        "--include-from",
+        "--password-file",
+        "--temp-dir",
+        "--partial-dir",
+        "--backup-dir",
+        "--link-dest",
+        "--copy-dest",
+        "--compare-dest",
+    ];
+    // Other long options known to take a value in the next token.
+    const ARG_VALUE: &[&str] = &[
+        "--timeout",
+        "--port",
+        "--address",
+        "--sockopts",
+        "--max-size",
+        "--min-size",
+        "--bwlimit",
+        "--chmod",
+        "--chown",
+        "--usermap",
+        "--groupmap",
+        "--iconv",
+        "--protocol",
+        "--block-size",
+        "--checksum-seed",
+        "--modify-window",
+        "--suffix",
+    ];
+
+    let mut local = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let token = &args[index];
+        index += 1;
+        if token == "--" {
+            local.extend(
+                args[index..]
+                    .iter()
+                    .filter(|op| !is_remote_operand(op))
+                    .cloned(),
+            );
+            break;
+        }
+        if let Some(long) = token.strip_prefix("--") {
+            let (name, inline_value) = match long.split_once('=') {
+                Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
+                None => (token.clone(), None),
+            };
+            let takes_value = SKIP_VALUE.contains(&name.as_str())
+                || LOCAL_VALUE.contains(&name.as_str())
+                || ARG_VALUE.contains(&name.as_str());
+            let value = match inline_value {
+                Some(value) => Some(value),
+                None if takes_value && index < args.len() => {
+                    let value = args[index].clone();
+                    index += 1;
+                    Some(value)
+                }
+                None => None,
+            };
+            if let Some(value) = value {
+                if LOCAL_VALUE.contains(&name.as_str()) {
+                    local.push(value);
+                } else if !SKIP_VALUE.contains(&name.as_str())
+                    && !ARG_VALUE.contains(&name.as_str())
+                {
+                    // Unknown --opt=/path: keep the previous behaviour of
+                    // checking path-like values.
+                    local.push(value);
+                }
+            }
+            continue;
+        }
+        if token.len() > 1 && token.starts_with('-') {
+            // Short options; e (remote shell), f (filter rule) and B (block
+            // size) take a value that is not a local path, T (temp dir) does.
+            let cluster = &token[1..];
+            for (pos, ch) in cluster.char_indices() {
+                if !"efTB".contains(ch) {
+                    continue;
+                }
+                let rest = &cluster[pos + ch.len_utf8()..];
+                let value = if !rest.is_empty() {
+                    rest.to_string()
+                } else if index < args.len() {
+                    let value = args[index].clone();
+                    index += 1;
+                    value
+                } else {
+                    String::new()
+                };
+                if ch == 'T' && !value.is_empty() {
+                    local.push(value);
+                }
+                break;
+            }
+            continue;
+        }
+        if !is_remote_operand(token) {
+            local.push(token.clone());
+        }
+    }
+    local
 }
 
 fn resolve_candidate_path(script_dir: &Path, token: &str) -> PathBuf {
