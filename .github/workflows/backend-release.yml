@@ -37,6 +37,8 @@ jobs:
     name: build-${{ matrix.target }}
     needs: prepare-ripgrep
     runs-on: ${{ matrix.os }}
+    # macOS runner 经常拿不到/失败，不挡其他平台和 Release 发布
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     strategy:
       fail-fast: false
       matrix:
@@ -146,7 +148,8 @@ jobs:
           path: release/mcp-gateway-ui-${{ matrix.target }}${{ matrix.bin_ext }}
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
+    # 某个平台构建失败（如 macOS）也不挡 Release：已成功的平台产物照常发布
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.build.result != 'cancelled'
     needs: build
     runs-on: ubuntu-latest
     permissions:
