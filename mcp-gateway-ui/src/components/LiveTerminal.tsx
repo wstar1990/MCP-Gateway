@@ -3,6 +3,9 @@ import { Eraser, Pause, Play, TerminalSquare, X } from "lucide-react";
 import type { ApiClient } from "../api";
 import type { TFunction } from "../i18n";
 import type { TerminalEvent } from "../types";
+import { inDisplayOrder, loadSortOrder, saveSortOrder, type SortOrder } from "../utils/sortOrder";
+
+const SORT_STORAGE_KEY = "mcp-live-terminal-sort";
 
 const MAX_LINES_PER_WINDOW = 2000;
 
@@ -15,6 +18,7 @@ interface TerminalLine {
 interface TerminalWindow {
   key: string;
   label: string;
+  lastSeq: number;
   lines: TerminalLine[];
   autoScroll: boolean;
   paused: boolean;
@@ -83,6 +87,7 @@ export function LiveTerminal({
 }) {
   const [windows, setWindows] = useState<TerminalWindow[]>([]);
   const [connected, setConnected] = useState(false);
+  const [sortOrder, setSortOrder] = useState<SortOrder>(() => loadSortOrder(SORT_STORAGE_KEY));
   const callWindowRef = useRef(new Map<string, string>());
   const lastSeqRef = useRef(0);
   const bodyRefs = useRef(new Map<string, HTMLDivElement>());
@@ -119,6 +124,7 @@ export function LiveTerminal({
             {
               key,
               label: label ?? key,
+              lastSeq: line.id,
               lines: [line],
               autoScroll: true,
               paused: false,
@@ -127,7 +133,7 @@ export function LiveTerminal({
           ];
         }
         const next = [...prev];
-        const win = { ...next[index] };
+        const win = { ...next[index], lastSeq: line.id };
         if (win.paused) {
           win.pending = [...win.pending, line].slice(-MAX_LINES_PER_WINDOW);
         } else {
@@ -185,14 +191,15 @@ export function LiveTerminal({
     };
   }, [apiClient, running]);
 
-  // 自动滚到底部（每窗口独立开关，暂停时不滚）
+  // 自动跟随最新内容：最新在最上面时滚到顶部，最旧在最上面时滚到底部
+  //（每窗口独立开关，暂停时不滚）
   useEffect(() => {
     for (const win of windows) {
       if (!win.autoScroll || win.paused) continue;
       const body = bodyRefs.current.get(win.key);
-      if (body) body.scrollTop = body.scrollHeight;
+      if (body) body.scrollTop = sortOrder === "newest" ? 0 : body.scrollHeight;
     }
-  }, [windows]);
+  }, [windows, sortOrder]);
 
   const updateWindow = (key: string, patch: Partial<TerminalWindow>) => {
     setWindows((prev) =>
@@ -221,10 +228,27 @@ export function LiveTerminal({
               ? t("liveTerminalConnected")
               : t("liveTerminalReconnecting")}
         </span>
+        <label style={{ marginLeft: 12 }}>
+          {t("sortOrder")}{" "}
+          <select
+            value={sortOrder}
+            onChange={(event) => {
+              const order = event.target.value as SortOrder;
+              setSortOrder(order);
+              saveSortOrder(SORT_STORAGE_KEY, order);
+            }}
+          >
+            <option value="newest">{t("sortNewestFirst")}</option>
+            <option value="oldest">{t("sortOldestFirst")}</option>
+          </select>
+        </label>
       </div>
       {windows.length === 0 && <div className="audit-log-empty">{t("liveTerminalEmpty")}</div>}
       <div className="live-terminal-grid">
-        {windows.map((win) => (
+        {(sortOrder === "newest"
+          ? [...windows].sort((a, b) => b.lastSeq - a.lastSeq)
+          : windows
+        ).map((win) => (
           <div className="live-terminal-window" key={win.key}>
             <div className="live-terminal-header">
               <TerminalSquare size={14} />
@@ -276,7 +300,7 @@ export function LiveTerminal({
                 else bodyRefs.current.delete(win.key);
               }}
             >
-              {win.lines.map((line) => (
+              {inDisplayOrder(win.lines, sortOrder).map((line) => (
                 <div className={`live-terminal-line ${line.kind}`} key={line.id}>
                   {line.text}
                 </div>

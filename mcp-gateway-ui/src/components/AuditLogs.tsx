@@ -4,6 +4,9 @@ import type { ApiClient } from "../api";
 import type { TFunction } from "../i18n";
 import type { AuditEntry, AuditLogsResult } from "../types";
 import { formatTime } from "../utils/display";
+import { loadSortOrder, saveSortOrder, type SortOrder } from "../utils/sortOrder";
+
+const SORT_STORAGE_KEY = "mcp-audit-logs-sort";
 
 function statusLabel(status: string, t: TFunction): string {
   if (status === "success") return t("auditLogStatusSuccess");
@@ -30,6 +33,7 @@ export function AuditLogs({
   const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
   const [retentionDraft, setRetentionDraft] = useState<string>("");
   const [savedHint, setSavedHint] = useState(false);
+  const [sortOrder, setSortOrder] = useState<SortOrder>(() => loadSortOrder(SORT_STORAGE_KEY));
 
   const refresh = useCallback(async () => {
     if (!apiClient || !running) return;
@@ -85,6 +89,14 @@ export function AuditLogs({
   }
 
   const entries: AuditEntry[] = result?.entries ?? [];
+  // 后端已按最新优先返回，这里再按所选排序显式排一次，保证显示顺序与配置一致。
+  const displayEntries = entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const diff = Date.parse(a.entry.ts) - Date.parse(b.entry.ts);
+      const byTime = Number.isNaN(diff) ? a.entry.ts.localeCompare(b.entry.ts) : diff;
+      return sortOrder === "newest" ? -byTime : byTime;
+    });
   const logDisabled = result !== null && !result.enabled;
 
   return (
@@ -155,6 +167,20 @@ export function AuditLogs({
             if (event.key === "Enter") void refresh();
           }}
         />
+        <label>
+          {t("sortOrder")}{" "}
+          <select
+            value={sortOrder}
+            onChange={(event) => {
+              const order = event.target.value as SortOrder;
+              setSortOrder(order);
+              saveSortOrder(SORT_STORAGE_KEY, order);
+            }}
+          >
+            <option value="newest">{t("sortNewestFirst")}</option>
+            <option value="oldest">{t("sortOldestFirst")}</option>
+          </select>
+        </label>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refresh()} disabled={loading}>
           <RefreshCw size={14} /> {t("auditLogRefresh")}
         </button>
@@ -164,7 +190,7 @@ export function AuditLogs({
         <div className="empty-hint">{t("auditLogEmpty")}</div>
       ) : (
         <div className="audit-log-list">
-          {entries.map((entry, index) => (
+          {displayEntries.map(({ entry, index }) => (
             <div className="audit-log-item" key={`${entry.ts}-${index}`}>
               <button
                 type="button"
