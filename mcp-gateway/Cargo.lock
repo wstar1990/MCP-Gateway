@@ -504,10 +504,8 @@ dependencies = [
 name = "gateway-core"
 version = "0.1.9"
 dependencies = [
- "anyhow",
  "chrono",
  "dirs",
- "futures-util",
  "rand",
  "serde",
  "serde_json",

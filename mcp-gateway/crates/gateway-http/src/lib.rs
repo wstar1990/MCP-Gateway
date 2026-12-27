@@ -1,3 +1,7 @@
+// axum handler 的错误类型是 (StatusCode, Json<信封>)，体积由框架类型决定，
+// Boxing 会破坏 IntoResponse；该 lint 在本 crate 不适用。
+#![allow(clippy::result_large_err)]
+
 mod ai_adapter;
 mod audit;
 mod auth;

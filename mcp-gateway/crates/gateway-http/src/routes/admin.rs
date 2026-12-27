@@ -1,11 +1,15 @@
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{Path, Query, State};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use futures_util::stream::{self, Stream, StreamExt};
 use gateway_core::{AppError, GatewayConfig, ServerConfig};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::ai_adapter::session::AiToolDef;
 
@@ -56,6 +60,10 @@ pub fn router(state: AppState, api_prefix: &str) -> Router {
         .route(
             &format!("{}/admin/skills/events", prefix),
             get(get_skill_events),
+        )
+        .route(
+            &format!("{}/admin/terminal/events", prefix),
+            get(get_terminal_events),
         )
         .route(
             &format!("{}/admin/skills/confirmations", prefix),
@@ -722,4 +730,51 @@ pub async fn get_audit_logs(
         "logDir": log_dir,
         "entries": entries,
     })))
+}
+
+/// 实时终端事件流（SSE，仅 admin 鉴权下）：先回放 `after` 之后的存量事件，
+/// 再实时推送新事件（命令开始/输出增量/结束）。事件格式与
+/// `/admin/skills/events` 的单条事件一致：seq/timestamp/callId/tool/kind
+/// （started|stdoutDelta|stderrDelta|finished）/cwd/preview/text/status/
+/// exitCode/durationMs。MCP 客户端侧拿不到此接口。
+#[utoipa::path(
+    get,
+    path = "/api/v2/admin/terminal/events",
+    params(("after" = Option<u64>, Query, description = "Replay events with seq greater than this value, then stream live")),
+    responses((status = 200, description = "SSE stream of terminal events"))
+)]
+pub async fn get_terminal_events(
+    State(state): State<AppState>,
+    Query(query): Query<SkillEventsQuery>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    // 先订阅再回放，按 seq 去重，避免回放与实时之间丢事件。
+    let receiver = state.skills.subscribe_tool_events();
+    let replay = state.skills.list_tool_events(query.after).await;
+    let last_replayed = replay
+        .last()
+        .map(|event| event.seq)
+        .unwrap_or(query.after.unwrap_or(0));
+
+    let ready = stream::once(async {
+        Ok(Event::default()
+            .event("ready")
+            .data(json!({"ok": true, "message": "connected"}).to_string()))
+    });
+    let replay_stream = stream::iter(replay.into_iter().filter_map(|event| {
+        serde_json::to_string(&event)
+            .ok()
+            .map(|data| Ok(Event::default().event("terminal").data(data)))
+    }));
+    let live = BroadcastStream::new(receiver).filter_map(move |item| async move {
+        match item {
+            Ok(event) if event.seq > last_replayed => serde_json::to_string(&event)
+                .ok()
+                .map(|data| Ok(Event::default().event("terminal").data(data))),
+            // Lagged（慢订阅者跳过积压）或已回放事件：跳过，界面可按 seq 察觉缺口
+            _ => None,
+        }
+    });
+
+    Sse::new(ready.chain(replay_stream).chain(live))
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(10)))
 }

@@ -96,7 +96,7 @@ fn materialize_bundled_tool(tool: BundledTool) -> Option<PathBuf> {
     Some(tool_path)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SkillsService {
     confirmations: Arc<RwLock<HashMap<String, ConfirmationEntry>>>,
     discovery_cache: Arc<RwLock<Option<SkillDiscoveryCache>>>,
@@ -108,6 +108,23 @@ pub struct SkillsService {
     /// file so two concurrent multi_edit_file calls on the same path can't
     /// stomp on each other (lost update / old_string mismatch).
     file_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// 实时终端事件广播：record_tool_event 时同步发出，无订阅者时静默丢弃，
+    /// 不影响命令执行。容量足够覆盖一轮输出增量，慢订阅者会收到 Lagged 并跳过。
+    event_tx: broadcast::Sender<SkillToolEvent>,
+}
+
+impl Default for SkillsService {
+    fn default() -> Self {
+        let (event_tx, _receiver) = broadcast::channel(1024);
+        Self {
+            confirmations: Arc::default(),
+            discovery_cache: Arc::default(),
+            events: Arc::default(),
+            planning: Arc::default(),
+            file_locks: Arc::default(),
+            event_tx,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -633,4 +650,146 @@ struct SkillCommandExecution {
     stdout: StreamCapturedOutput,
     stderr: StreamCapturedOutput,
     timed_out: bool,
+}
+
+/// 实时终端脱敏：只打码键值形式的敏感值（`--token=xxx`、`password: xxx`、
+/// `Authorization: Bearer xxx`），命令本体与普通输出原样保留，
+/// 与操作日志「shell 命令完整保留」的约定一致。
+fn redact_terminal_text(text: &str) -> String {
+    const KEYS: [&str; 10] = [
+        "token",
+        "password",
+        "passwd",
+        "secret",
+        "api_key",
+        "api-key",
+        "apikey",
+        "authorization",
+        "cookie",
+        "credential",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        // Bearer <token> 形式
+        if lower[i..].starts_with("bearer ") {
+            let value_start = i + "bearer ".len();
+            let value_end = scan_secret_value(bytes, value_start);
+            if value_end > value_start {
+                out.push_str(&text[i..value_start]);
+                out.push_str("***");
+                i = value_end;
+                continue;
+            }
+        }
+        let mut matched = false;
+        for key in KEYS {
+            if !lower[i..].starts_with(key) {
+                continue;
+            }
+            // 键前不能是字母/数字/下划线，避免误伤普通单词内部
+            if i > 0 {
+                let prev = bytes[i - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    continue;
+                }
+            }
+            let mut j = i + key.len();
+            // 允许键后带引号（JSON 形式 "token": "xxx"）
+            if j < text.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                j += 1;
+            }
+            while j < text.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if j >= text.len() || (bytes[j] != b'=' && bytes[j] != b':') {
+                continue;
+            }
+            j += 1;
+            while j < text.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            // authorization: Bearer xxx 交给上面的 Bearer 分支处理整段
+            if lower[j..].starts_with("bearer ") {
+                continue;
+            }
+            let value_end = scan_secret_value(bytes, j);
+            if value_end == j {
+                continue;
+            }
+            let quoted = bytes[j] == b'"' || bytes[j] == b'\'';
+            out.push_str(&text[i..if quoted { j + 1 } else { j }]);
+            out.push_str("***");
+            i = value_end;
+            matched = true;
+            break;
+        }
+        if matched {
+            continue;
+        }
+        let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&text[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
+/// 扫描敏感值的结束位置：带引号时到闭合引号，否则到空白/分隔符为止。
+fn scan_secret_value(bytes: &[u8], start: usize) -> usize {
+    if start >= bytes.len() {
+        return start;
+    }
+    if bytes[start] == b'"' || bytes[start] == b'\'' {
+        let quote = bytes[start];
+        let mut j = start + 1;
+        while j < bytes.len() && bytes[j] != quote {
+            j += 1;
+        }
+        return j;
+    }
+    let mut j = start;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b.is_ascii_whitespace() || matches!(b, b',' | b';' | b'&' | b'|' | b'"' | b'\'') {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
+#[cfg(test)]
+mod terminal_redact_tests {
+    use super::redact_terminal_text;
+
+    #[test]
+    fn masks_key_value_secrets_but_keeps_command() {
+        assert_eq!(
+            redact_terminal_text("curl --token=abc123 https://example.com"),
+            "curl --token=*** https://example.com"
+        );
+        assert_eq!(
+            redact_terminal_text("password=hunter2 git pull"),
+            "password=*** git pull"
+        );
+        assert_eq!(
+            redact_terminal_text(r#"{"api_key": "sk-123", "ok": true}"#),
+            r#"{"api_key": "***", "ok": true}"#
+        );
+        assert_eq!(
+            redact_terminal_text("Authorization: Bearer abc.def.ghi"),
+            "Authorization: Bearer ***"
+        );
+    }
+
+    #[test]
+    fn keeps_plain_output_untouched() {
+        assert_eq!(
+            redact_terminal_text("ssh quant 'systemctl status app'\nactive (running)"),
+            "ssh quant 'systemctl status app'\nactive (running)"
+        );
+        assert_eq!(redact_terminal_text("token count: 42"), "token count: 42");
+    }
 }

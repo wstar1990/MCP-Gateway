@@ -148,6 +148,20 @@ export interface AuditLogsResult {
   entries: AuditEntry[];
 }
 
+export interface TerminalEvent {
+  seq: number;
+  timestamp: string;
+  callId: string;
+  tool: string;
+  kind: "started" | "stdoutDelta" | "stderrDelta" | "finished" | string;
+  cwd?: string;
+  preview?: string;
+  text?: string;
+  status?: string;
+  exitCode?: number;
+  durationMs?: number;
+}
+
 export interface HealthData {
   startedAt: string;
   uptimeSeconds: number;

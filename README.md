@@ -142,6 +142,17 @@ a log failure never blocks a tool call. Configure it in the UI under
 `retentionDays: 0` disables automatic cleanup. Query via
 `GET /api/v2/admin/audit-logs?limit=200&tool=&status=&keyword=`.
 
+## Live Terminal
+
+The **Live Terminal** page in the sidebar streams every tool call's command
+and output increments in real time (stdout/stderr in different colors), with
+status, exit code, and duration on completion. Different `ssh` targets get
+separate windows; local commands are grouped by tool and working directory.
+Each window can be paused, follow-scrolled, cleared, or closed. The event
+stream is `GET /api/v2/admin/terminal/events?after=<seq>` (SSE, admin auth
+only; replays stored events first, then streams live). Key-value secrets such
+as `--token=xxx` or `password=xxx` in commands and output are masked.
+
 ## Safety
 
 Some Skills and built-in tools can execute commands, edit files, or control local applications. Use `Admin Token` and `MCP Token` when exposing the gateway beyond your own machine, and configure allowed directories, confirmation rules, and execution limits before enabling high-risk tools.

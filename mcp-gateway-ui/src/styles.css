@@ -803,3 +803,19 @@ body {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ── 实时终端 ── */
+.live-terminal-status { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; font-size: 13px; opacity: 0.85; }
+.live-terminal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+.live-terminal-window { background: #0d1117; border: 1px solid #30363d; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.live-terminal-header { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: #161b22; color: #c9d1d9; font-size: 12px; }
+.live-terminal-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Consolas, monospace; }
+.live-terminal-pending { color: #d29922; }
+.live-terminal-btn { background: transparent; border: 1px solid #30363d; color: #c9d1d9; border-radius: 4px; padding: 2px 6px; cursor: pointer; display: inline-flex; align-items: center; font-size: 11px; }
+.live-terminal-btn:hover { background: #21262d; }
+.live-terminal-btn.active { color: #3fb950; border-color: #3fb950; }
+.live-terminal-body { height: 320px; overflow-y: auto; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace; font-size: 12.5px; line-height: 1.45; color: #e6edf3; }
+.live-terminal-line { white-space: pre-wrap; word-break: break-all; }
+.live-terminal-line.command { color: #79c0ff; margin-top: 8px; }
+.live-terminal-line.stderr { color: #ff7b72; }
+.live-terminal-line.finish { color: #8b949e; }

@@ -11,6 +11,7 @@ import {
   Terminal,
   FilePenLine,
   ListChecks,
+  TerminalSquare,
   Chrome,
   Bug,
   Eye,
@@ -87,6 +88,7 @@ import { formatTime } from "./utils/display";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { SkillConfirmations, SkillConfirmationPopup } from "./components/SkillConfirmations";
 import { AuditLogs } from "./components/AuditLogs";
+import { LiveTerminal } from "./components/LiveTerminal";
 import { SessionToolsModal } from "./components/SessionToolsModal";
 import { SystemPromptModal } from "./components/SystemPromptModal";
 import { SkillDirectoryListEditor } from "./components/SkillDirectoryListEditor";
@@ -245,7 +247,7 @@ function App() {
   };
 
   // ── 导航状态 ──
-  const [activeSection, setActiveSection] = useState<"info" | "settings" | "builtin" | "externalMcp" | "externalSkill" | "aiAdapter" | "auditLogs">("info");
+  const [activeSection, setActiveSection] = useState<"info" | "settings" | "builtin" | "externalMcp" | "externalSkill" | "aiAdapter" | "auditLogs" | "liveTerminal">("info");
 
   const [servers, setServers] = useState<ServerConfig[]>([]);
   const [listen, setListen] = useState("127.0.0.1:8765");
@@ -2114,6 +2116,14 @@ function App() {
               <ListChecks size={16} />
               <span>{t("navAuditLogs")}</span>
             </button>
+            <button
+              type="button"
+              className={`sidebar-nav-item ${activeSection === "liveTerminal" ? "active" : ""}`}
+              onClick={() => setActiveSection("liveTerminal")}
+            >
+              <TerminalSquare size={16} />
+              <span>{t("navLiveTerminal")}</span>
+            </button>
           </nav>
 
           <div className="sidebar-status">
@@ -2859,6 +2869,10 @@ function App() {
       {/* ── AI 外接面板 ── */}
       {activeSection === "auditLogs" && (
         <AuditLogs apiClient={apiClient} running={running} t={t} />
+      )}
+
+      {activeSection === "liveTerminal" && (
+        <LiveTerminal apiClient={apiClient} running={running} t={t} />
       )}
 
       {activeSection === "aiAdapter" && (

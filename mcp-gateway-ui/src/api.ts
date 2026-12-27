@@ -213,6 +213,19 @@ export class ApiClient {
     return this.request<AuditLogsResult>("GET", `/admin/audit-logs${suffix}`);
   }
 
+  /** 实时终端事件流（SSE）。用 fetch 而非 EventSource，才能带 admin 鉴权头。 */
+  async openTerminalEventStream(after: number, signal: AbortSignal): Promise<Response> {
+    const headers: Record<string, string> = { Accept: "text/event-stream" };
+    if (this.adminToken) {
+      headers.Authorization = `Bearer ${this.adminToken}`;
+    }
+    return fetch(`${this.baseUrl}${this.apiPrefix}/admin/terminal/events?after=${after}`, {
+      method: "GET",
+      headers,
+      signal,
+    });
+  }
+
   async getAiSessions(): Promise<AiSession[]> {
     return this.request<AiSession[]>("GET", "/admin/ai-sessions");
   }

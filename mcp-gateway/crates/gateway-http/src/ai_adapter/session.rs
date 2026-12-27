@@ -221,15 +221,12 @@ impl AiSessionManager {
 
             {
                 let mut sessions = self.sessions.write().await;
-                if let Some(state) = sessions.get_mut(session_id) {
-                    if let Some(call) = state.pending_calls.pop_front() {
-                        state
-                            .inflight_calls
-                            .insert(call.call_id.clone(), call.clone());
-                        return Some(call);
-                    }
-                } else {
-                    return None;
+                let state = sessions.get_mut(session_id)?;
+                if let Some(call) = state.pending_calls.pop_front() {
+                    state
+                        .inflight_calls
+                        .insert(call.call_id.clone(), call.clone());
+                    return Some(call);
                 }
             }
 

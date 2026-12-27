@@ -138,6 +138,15 @@ AI 外接适配器接收来自支持自定义 API 端点的 AI 编程工具（Op
 `retentionDays: 0` 表示不自动清理。查询接口：
 `GET /api/v2/admin/audit-logs?limit=200&tool=&status=&keyword=`。
 
+## 实时终端
+
+界面侧边栏「实时终端」页实时显示每个工具调用的命令与输出增量
+（stdout/stderr 分色），结束时显示状态、退出码与耗时。`ssh` 到不同目标
+自动分开窗口，本地命令按工具与工作目录分窗；每个窗口可暂停、跟随滚动、
+清空、关闭。事件流接口 `GET /api/v2/admin/terminal/events?after=<seq>`
+（SSE，仅 admin 鉴权；先回放存量事件再实时推送），命令与输出中的
+`--token=xxx`、`password=xxx` 等键值形式敏感值会打码。
+
 ## 安全提示
 
 部分 Skill 和内置工具可以执行命令、修改文件或控制本地应用。如果你要把网关暴露给本机以外的客户端，建议开启 `Admin Token` 和 `MCP Token`，并提前配置允许访问目录、确认规则和执行限制。

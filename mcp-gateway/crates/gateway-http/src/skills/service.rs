@@ -243,14 +243,32 @@ impl SkillsService {
             .collect()
     }
 
+    /// 订阅实时终端事件流（admin SSE 接口用）。先订阅再回放存量事件，
+    /// 按 seq 去重即可无缝衔接。
+    pub fn subscribe_tool_events(&self) -> broadcast::Receiver<SkillToolEvent> {
+        self.event_tx.subscribe()
+    }
+
     async fn record_tool_event(&self, mut event: SkillToolEvent) {
-        let mut guard = self.events.write().await;
-        guard.next_seq = guard.next_seq.saturating_add(1);
-        event.seq = guard.next_seq;
-        guard.events.push_back(event);
-        while guard.events.len() > Self::MAX_TOOL_EVENTS {
-            guard.events.pop_front();
+        // 实时终端与事件查询共用同一份数据：键值形式的敏感值在落存/广播前打码，
+        // shell 命令本体完整保留（与操作日志约定一致）。
+        if let Some(preview) = event.preview.take() {
+            event.preview = Some(redact_terminal_text(&preview));
         }
+        if let Some(text) = event.text.take() {
+            event.text = Some(redact_terminal_text(&text));
+        }
+        {
+            let mut guard = self.events.write().await;
+            guard.next_seq = guard.next_seq.saturating_add(1);
+            event.seq = guard.next_seq;
+            guard.events.push_back(event.clone());
+            while guard.events.len() > Self::MAX_TOOL_EVENTS {
+                guard.events.pop_front();
+            }
+        }
+        // 无订阅者/广播失败都不影响命令执行。
+        let _ = self.event_tx.send(event);
     }
 
     async fn record_tool_event_data(
