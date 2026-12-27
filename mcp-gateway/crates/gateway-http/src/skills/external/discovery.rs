@@ -156,17 +156,51 @@ fn frontmatter_value_summary(value: &Value) -> String {
 
 fn shell_command_for_current_os(exec: &str) -> (String, Vec<String>) {
     if cfg!(target_os = "windows") {
-        let runner = "powershell".to_string();
-        let args = vec![
-            "-NoProfile".to_string(),
-            "-ExecutionPolicy".to_string(),
-            "Bypass".to_string(),
-            "-Command".to_string(),
-            exec.to_string(),
-        ];
-        wrap_windows_powershell_command_for_utf8(&runner, &args).unwrap_or((runner, args))
+        if windows_program_available("powershell.exe") {
+            let runner = "powershell".to_string();
+            let args = vec![
+                "-NoProfile".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-Command".to_string(),
+                exec.to_string(),
+            ];
+            wrap_windows_powershell_command_for_utf8(&runner, &args).unwrap_or((runner, args))
+        } else {
+            // 精简版 Windows 可能没有 PowerShell：回退到 cmd.exe，
+            // 先切 UTF-8 代码页再执行，命令按 cmd 语法书写。
+            (
+                "cmd".to_string(),
+                vec![
+                    "/C".to_string(),
+                    format!("chcp 65001 >nul & {exec}"),
+                ],
+            )
+        }
     } else {
         ("sh".to_string(), vec!["-lc".to_string(), exec.to_string()])
     }
+}
+
+/// 在 PATH 与 System32 标准位置查找 Windows 程序是否存在。
+fn windows_program_available(program: &str) -> bool {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.join(program).is_file() {
+                return true;
+            }
+        }
+    }
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        let candidate = std::path::Path::new(&system_root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join(program);
+        if candidate.is_file() {
+            return true;
+        }
+    }
+    false
 }
 
